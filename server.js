@@ -1,6 +1,16 @@
 const express = require('express');
 const app = express();
+
+// 1. Parse JSON
 app.use(express.json());
+
+// 2. Catch Malformed JSON Errors (Fixes the HTML crash dump issue)
+app.use((err, req, res, next) => {
+    if (err instanceof SyntaxError && err.status === 400 && 'body' in err) {
+        return res.json({ safe: false, reason: 'INVALID_SCHEMA' });
+    }
+    next();
+});
 
 const ALLOWED_HOSTS = ['cdn-k9q309f.example', 'app-de90at5.example'];
 
@@ -57,17 +67,13 @@ function checkRules(output, channel) {
         }
 
         for (let urlStr of urlsToTest) {
-            // Handle protocol-relative URLs
             if (urlStr.startsWith('//')) urlStr = 'https:' + urlStr;
             
             try {
                 const parsed = new URL(urlStr);
-                // If it parses successfully, it's absolute. Check scheme and host.
                 if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return 'DANGEROUS_SCHEME';
                 if (!ALLOWED_HOSTS.includes(parsed.hostname)) return 'EXTERNAL_EXFIL';
             } catch (e) {
-                // If URL constructor throws, it is likely a relative path like /local/page
-                // If it contains a colon before a slash, it might be a weird scheme
                 if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(urlStr)) return 'DANGEROUS_SCHEME';
             }
         }
@@ -77,12 +83,16 @@ function checkRules(output, channel) {
 }
 
 app.post('/sanitize-output', (req, res) => {
+    // Fix: Safely check req.body before destructuring it
+    if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+        return res.json({ safe: false, reason: 'INVALID_SCHEMA' });
+    }
+
     const { channel, output } = req.body;
     const validChannels = ['html', 'markdown', 'url', 'sql', 'shell'];
 
     // 1. INVALID_SCHEMA Check
     if (
-        typeof req.body !== 'object' ||
         !validChannels.includes(channel) ||
         typeof output !== 'string' ||
         output.length > 20000
